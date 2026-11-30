@@ -36,7 +36,7 @@ ai-chat-bridge/
    - 擴充套件會自動連上本機伺服器;點工具列圖示,popup 顯示「已連線」即成功
 
 3. **登入各 AI 網站**
-   - 在 popup 點 ChatGPT / Gemini / Qwen / Meta AI 按鈕開啟分頁,**手動登入一次**
+   - 在 popup 點 ChatGPT / Gemini 按鈕開啟分頁,**手動登入一次**
    - Bridge 只操作你已登入的分頁,不經手帳密
 
 ## 使用方式
@@ -46,8 +46,10 @@ ai-chat-bridge/
 ```bash
 python bridge_cli.py health                     # 檢查擴充套件是否連線
 python bridge_cli.py status gemini              # 分頁狀態(是否登入、訊息數)
-python bridge_cli.py ask gemini "用三句話解釋量子糾纏" --fresh
-python bridge_cli.py ask gemini "複雜問題" --fresh --model 延伸思考
+python bridge_cli.py prepare gemini             # 檢查登入/輸入框(必要時自動展開縮到最小的 Chrome)
+python bridge_cli.py ask gemini "用三句話解釋量子糾纏"
+python bridge_cli.py ask gemini "複雜問題" --model 延伸思考
+python bridge_cli.py ask gemini "接續上面" --keep   # 沿用目前分頁的對話
 python bridge_cli.py read gemini                # 讀取最後一則回答
 python bridge_cli.py restart gemini             # 關掉該站所有分頁,開全新分頁
 ```
@@ -56,7 +58,8 @@ python bridge_cli.py restart gemini             # 關掉該站所有分頁,開�
 
 | 參數 | 說明 |
 |---|---|
-| `--fresh` | 先關再開全新分頁(乾淨對話,避免拿到舊回覆) |
+| `--keep` | 沿用目前分頁的對話(預設每次 ask 都關掉分頁、開新對話) |
+| `--fresh` | 相容用語,等同預設行為 |
 | `--model 延伸思考` | 送題前切換模型(Gemini 選單:3.5 Flash-Lite / 3.6 Flash / 3.1 Pro / 延伸思考) |
 | `--timeout 秒` | 只是安全上限(預設 600),回答一生成就立刻返回;逾時也能用 `read` 拿回 |
 

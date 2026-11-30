@@ -1,7 +1,7 @@
 /* AI Chat Bridge — background service worker
  *
  * Connects to a local WebSocket server (default ws://127.0.0.1:8765/ws),
- * receives JSON commands, drives ChatGPT / Gemini / Qwen / Meta AI tabs via the
+ * receives JSON commands, drives ChatGPT / Gemini tabs via the
  * Chrome DevTools Protocol (chrome.debugger), and returns JSON results.
  *
  * Protocol (one message per line of thought):

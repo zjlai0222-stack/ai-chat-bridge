@@ -1,6 +1,6 @@
 ---
 name: ai-chat-bridge
-description: Ask Gemini, ChatGPT, Qwen, or Meta AI from the user's logged-in browser via the local AI Chat Bridge. Use when the user wants a second opinion from another AI, cross-model verification, or says 問 Gemini / 問 ChatGPT / 問 Qwen / 問 Meta AI / 問其他 AI.
+description: Ask Gemini or ChatGPT from the user's logged-in browser via the local AI Chat Bridge. Use when the user wants a second opinion from another AI, cross-model verification, or says 問 Gemini / 問 ChatGPT / 問其他 AI.
 ---
 
 # AI Chat Bridge
@@ -23,10 +23,10 @@ description: Ask Gemini, ChatGPT, Qwen, or Meta AI from the user's logged-in bro
 
 ```bash
 # 簡單問題(快,約 10–20 秒)
-python C:\Users\laido\Documents\kimi\workspace\ai-chat-bridge\bridge_cli.py ask gemini "<prompt>" --fresh --model "3.6 Flash"
+python C:\Users\laido\Documents\kimi\workspace\ai-chat-bridge\bridge_cli.py ask gemini "<prompt>" --model "3.6 Flash"
 
 # 複雜問題(慢但強,約 1–4 分鐘)
-python C:\Users\laido\Documents\kimi\workspace\ai-chat-bridge\bridge_cli.py ask gemini "<prompt>" --fresh --model 延伸思考
+python C:\Users\laido\Documents\kimi\workspace\ai-chat-bridge\bridge_cli.py ask gemini "<prompt>" --model 延伸思考
 
 # 讀取最後一則回答(逾時補救;逾時 ≠ 失敗,回答會在分頁繼續生成)
 python C:\Users\laido\Documents\kimi\workspace\ai-chat-bridge\bridge_cli.py read gemini
@@ -38,7 +38,7 @@ python C:\Users\laido\Documents\kimi\workspace\ai-chat-bridge\bridge_cli.py rest
 
 ## 規則
 
-- `ask` 一律帶 `--fresh`(先關再開,避免拿到舊對話的回覆)。
+- `ask` 預設就是乾淨對話(關掉分頁再開);要接續同一個對話才加 `--keep`。
 - `--timeout` 只是安全上限(預設 600 秒),回答一生成就立刻返回;送出失敗會在 20 秒內報錯。
 - 等待期間不要操作使用者的 Gemini 分頁。
 - prompt 含大量文字時用 `--file <路徑>` 傳入,避免命令列跳脫問題。
