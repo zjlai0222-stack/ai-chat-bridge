@@ -11,10 +11,13 @@ HTTP API (send header  X-Bridge-Token: <token> , token saved in bridge_token.txt
     POST /command {"action":"status|read|new_chat|open|navigate","site":...,"url":...}
 
 Run:  python bridge_server.py
+
+Sites: chatgpt and gemini only.
 """
 import base64
 import hashlib
 import json
+import neon_rotation
 import secrets
 import socket
 import struct
@@ -287,6 +290,64 @@ def handle_ws_handshake(conn: socket.socket) -> bool:
     return True
 
 
+ALLOWED_SITES = ("chatgpt", "gemini")
+
+
+def reject_site(site: str) -> str | None:
+    if site and site not in ALLOWED_SITES:
+        return "site must be chatgpt or gemini"
+    return None
+
+
+ACCOUNT_EXPR = (
+    "(() => { const labels = [...document.querySelectorAll('[aria-label]')]"
+    ".map(e => e.getAttribute('aria-label') || '');"
+    " return labels.find(s => s.includes('@')) || ''; })()"
+)
+PAGE_EXPR = "(() => (document.body && document.body.innerText || '').slice(0, 800))()"
+
+
+def gemini_label() -> str:
+    res = HUB.send_command("eval", timeout=20, site="gemini", expression=ACCOUNT_EXPR)
+    if not res.get("ok"):
+        return ""
+    return str((res.get("result") or {}).get("value") or "")
+
+
+def gemini_page_text() -> str:
+    res = HUB.send_command("eval", timeout=20, site="gemini", expression=PAGE_EXPR)
+    if not res.get("ok"):
+        return ""
+    return str((res.get("result") or {}).get("value") or "")
+
+
+def probe_neon_accounts() -> dict[int, str]:
+    found: dict[int, str] = {}
+    for index in neon_rotation.PROBE_INDEXES:
+        HUB.send_command(
+            "eval", timeout=15, site="gemini",
+            expression=f"window.location.assign('https://gemini.google.com/u/{index}/app')",
+        )
+        time.sleep(2.5)
+        prefix = neon_rotation.prefix_of(gemini_label())
+        if prefix:
+            found[index] = prefix
+    return found
+
+
+def rotate_neon(exhausted: set[str]) -> str | None:
+    found = probe_neon_accounts()
+    index = neon_rotation.next_index(found, exhausted)
+    if index is None:
+        return None
+    HUB.send_command(
+        "eval", timeout=15, site="gemini",
+        expression=f"window.location.assign('https://gemini.google.com/u/{index}/app')",
+    )
+    time.sleep(2.5)
+    return neon_rotation.prefix_of(gemini_label())
+
+
 # --------------------------------------------------------------------------
 # Server-side ask orchestration.
 # The ask loop lives HERE (not in the extension) as a sequence of short
@@ -301,9 +362,25 @@ def orchestrate_ask(body: dict) -> dict:
     selectors = body.get("selectors")
     model = body.get("model")
     fresh = body.get("fresh")
+    if fresh is None:
+        fresh = True
 
+    exhausted = set(body.get("_neon_exhausted") or [])
+    if site == "gemini" and neon_rotation.quota_hit(gemini_page_text()):
+        current = neon_rotation.prefix_of(gemini_label())
+        if current:
+            exhausted.add(current)
+        switched = rotate_neon(exhausted)
+        if not switched or switched in exhausted:
+            return {"ok": False, "error": "gemini neon quota exhausted and no other authorized account"}
     if fresh:
         HUB.send_command("restart", timeout=45, site=site)
+        ready_at = time.time() + 20
+        while time.time() < ready_at:
+            st = HUB.send_command("status", timeout=15, site=site)
+            if (st.get("result") or {}).get("composerFound"):
+                break
+            time.sleep(1)
     if model:
         mres = HUB.send_command("set_model", timeout=25, site=site, model=model, selectors=selectors)
         model_info = mres.get("result") if mres.get("ok") else {"ok": False, "error": mres.get("error")}
@@ -363,6 +440,14 @@ def orchestrate_ask(body: dict) -> dict:
             stable += 1
             need = 3 if time.time() - send_at <= 90 else 2  # ~3s vs ~10s of stable text
             if stable >= need:
+                if site == "gemini" and neon_rotation.quota_hit(text):
+                    current = neon_rotation.prefix_of(gemini_label())
+                    if current:
+                        exhausted.add(current)
+                    switched = rotate_neon(exhausted)
+                    if not switched or switched in exhausted:
+                        return {"ok": False, "error": "gemini neon quota exhausted and no other authorized account", "result": result_payload(text, False, "quota")}
+                    return orchestrate_ask({**body, "fresh": False, "_neon_exhausted": sorted(exhausted)})
                 return {"ok": True, "result": result_payload(text, True)}
         else:
             stable = 0
@@ -421,12 +506,20 @@ class ApiHandler(BaseHTTPRequestHandler):
             if not site or not prompt:
                 self._json(400, {"ok": False, "error": "site and prompt are required"})
                 return
+            blocked = reject_site(site)
+            if blocked:
+                self._json(400, {"ok": False, "error": blocked})
+                return
             # Server-side orchestration: resumable across SW restarts.
             resp = orchestrate_ask(body)
             self._json(200 if resp.get("ok") else 502, resp)
             return
 
         if self.path == "/command":
+            blocked = reject_site(body.get("site", ""))
+            if blocked:
+                self._json(400, {"ok": False, "error": blocked})
+                return
             action = body.get("action", "")
             timeout = float(body.get("timeoutSec", 60))
             fields = {k: v for k, v in body.items() if k not in ("action", "timeoutSec")}

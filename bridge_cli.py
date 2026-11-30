@@ -5,11 +5,11 @@ Examples:
     python bridge_cli.py health
     python bridge_cli.py status chatgpt
     python bridge_cli.py ask gemini "用三句話解釋量子糾纏"
-    python bridge_cli.py ask qwen "幫我寫一首關於秋天的短詩" --timeout 300
+    python bridge_cli.py ask gemini "幫我寫一首關於秋天的短詩" --timeout 300
     python bridge_cli.py ask chatgpt --file prompt.txt
     python bridge_cli.py read gemini
     python bridge_cli.py new chatgpt
-    python bridge_cli.py open qwen
+    python bridge_cli.py open gemini
 """
 import argparse
 import json
@@ -28,6 +28,51 @@ def get_token(cli_token=None) -> str:
     if TOKEN_FILE.exists():
         return TOKEN_FILE.read_text(encoding="utf-8").strip()
     return ""
+
+
+def widen_chrome() -> int:
+    """Collapsed Chrome reports innerWidth 0 and the composer selector skips it."""
+    if sys.platform != "win32":
+        return 0
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    widened = 0
+
+    def visit(hwnd, _lparam):
+        nonlocal widened
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        n = user32.GetWindowTextLengthW(hwnd)
+        if n <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(n + 1)
+        user32.GetWindowTextW(hwnd, buf, n + 1)
+        title = buf.value
+        if "Chrome" not in title and "Gemini" not in title and "ChatGPT" not in title:
+            return True
+        rect = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        if rect.right - rect.left >= 900:
+            return True
+        user32.ShowWindow(hwnd, 9)
+        user32.SetWindowPos(hwnd, 0, 80, 40, 1280, 900, 0x0040)
+        widened += 1
+        return True
+
+    user32.EnumWindows(EnumWindowsProc(visit), 0)
+    return widened
+
+
+def site_ready(site: str, token: str) -> dict:
+    status = http("POST", "/command", {"action": "status", "site": site, "timeoutSec": 20}, token)
+    result = status.get("result") or {}
+    if result.get("composerFound"):
+        return result
+    widen_chrome()
+    status = http("POST", "/command", {"action": "status", "site": site, "timeoutSec": 20}, token)
+    return status.get("result") or {}
 
 
 def http(method: str, path: str, body: dict = None, token: str = ""):
@@ -51,13 +96,14 @@ def http(method: str, path: str, body: dict = None, token: str = ""):
 
 def main():
     ap = argparse.ArgumentParser(description="AI Chat Bridge CLI")
-    ap.add_argument("command", choices=["health", "status", "ask", "read", "new", "open", "restart", "eval"])
-    ap.add_argument("site", nargs="?", choices=["chatgpt", "gemini", "qwen"], help="target site")
+    ap.add_argument("command", choices=["health", "status", "ask", "read", "new", "open", "restart", "eval", "prepare"])
+    ap.add_argument("site", nargs="?", choices=["chatgpt", "gemini"], help="target site")
     ap.add_argument("prompt", nargs="?", help="prompt text (ask) or JS expression (eval)")
     ap.add_argument("--file", help="read prompt from file (UTF-8)")
     ap.add_argument("--timeout", type=float, default=600, help="safety cap in seconds (ask returns as soon as the reply completes; default 600)")
     ap.add_argument("--selectors", help="JSON object overriding site selectors for this call")
-    ap.add_argument("--fresh", action="store_true", help="close all tabs of the site and open a fresh one before asking")
+    ap.add_argument("--fresh", action="store_true", help="kept for compatibility; ask already closes the tab and opens a new chat")
+    ap.add_argument("--keep", action="store_true", help="reuse the open chat instead of closing it")
     ap.add_argument("--model", help="model label to select before asking, e.g. '延伸思考' or 'Pro' (Gemini)")
     ap.add_argument("--token", help="bridge token (default: bridge_token.txt)")
     ap.add_argument("--json", action="store_true", help="print full JSON response")
@@ -77,6 +123,16 @@ def main():
         print(json.dumps(http("GET", "/health"), ensure_ascii=False, indent=2))
         return
 
+    if args.command == "prepare":
+        if not args.site:
+            print("usage: bridge_cli.py prepare <site>", file=sys.stderr)
+            sys.exit(2)
+        ready = site_ready(args.site, token)
+        print(json.dumps({"site": args.site, "composerFound": bool(ready.get("composerFound")), "title": ready.get("title"), "url": ready.get("url")}, ensure_ascii=False))
+        if not ready.get("composerFound"):
+            sys.exit(1)
+        return
+
     if args.command == "ask":
         prompt = args.prompt
         if args.file:
@@ -86,11 +142,13 @@ def main():
         if not args.site or not prompt or not prompt.strip():
             print("usage: bridge_cli.py ask <site> <prompt>  (or --file / stdin)", file=sys.stderr)
             sys.exit(2)
-        body = {"site": args.site, "prompt": prompt, "timeoutSec": args.timeout}
+        ready = site_ready(args.site, token)
+        if not ready.get("composerFound"):
+            print("[error] composer not found after widening Chrome", file=sys.stderr)
+            sys.exit(1)
+        body = {"site": args.site, "prompt": prompt, "timeoutSec": args.timeout, "fresh": not args.keep}
         if selectors is not None:
             body["selectors"] = selectors
-        if args.fresh:
-            body["fresh"] = True
         if args.model:
             body["model"] = args.model
         resp = http("POST", "/ask", body, token)

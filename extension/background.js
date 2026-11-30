@@ -1,7 +1,7 @@
 /* AI Chat Bridge — background service worker
  *
  * Connects to a local WebSocket server (default ws://127.0.0.1:8765/ws),
- * receives JSON commands, drives ChatGPT / Gemini / Qwen tabs via the
+ * receives JSON commands, drives ChatGPT / Gemini / Qwen / Meta AI tabs via the
  * Chrome DevTools Protocol (chrome.debugger), and returns JSON results.
  *
  * Protocol (one message per line of thought):
@@ -41,17 +41,6 @@ const SITES = {
     messages: ["message-content", ".response-container", ".markdown.markdown-main-panel"],
     generatingHints: "",
     modelSwitch: "button.input-area-switch",
-  },
-  qwen: {
-    label: "Qwen",
-    urlPatterns: ["*://chat.qwen.ai/*", "*://www.qianwen.com/*", "*://qianwen.com/*", "*://www.tongyi.com/*"],
-    home: "https://chat.qwen.ai/",
-    composer: "textarea.chat-input, textarea[placeholder], div[contenteditable='true']",
-    sendBtn: "button[class*='send'], button[aria-label*='发送' i], button[aria-label*='傳送' i], button[aria-label*='Send' i]",
-    stopBtn: "button[class*='stop'], button[aria-label*='停止' i]",
-    newChat: "a[href='/'], button[class*='new-chat'], button[aria-label*='新对话' i]",
-    messages: [".answer-item", ".markdown-body", ".message-content"],
-    generatingHints: "button[class*='stop'], .loading, .cursor-blink",
   },
 };
 

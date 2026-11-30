@@ -3,7 +3,7 @@
 
 Wraps the bridge HTTP API (bridge_server.py must be running) as MCP tools so
 MCP-capable agents (Kilo Code, Cline, Roo Code, Claude Desktop, ...) can call
-ChatGPT / Gemini / Qwen directly.
+ChatGPT / Gemini directly.
 
 Transport: stdio, newline-delimited JSON-RPC 2.0 (one message per line).
 Logs go to stderr only; stdout is reserved for protocol messages.
@@ -23,16 +23,16 @@ from pathlib import Path
 BASE = "http://127.0.0.1:8788"
 TOKEN_FILE = Path(__file__).with_name("bridge_token.txt")
 
-SITES = ["chatgpt", "gemini", "qwen"]
+SITES = ["chatgpt", "gemini"]
 
 TOOLS = [
     {
         "name": "ask_ai",
         "description": (
-            "Send a prompt to an AI chat website (currently only 'gemini' is verified) running in the "
+            "Send a prompt to an AI chat website running in the "
             "user's logged-in browser tab, wait for the answer to finish generating, and return the reply "
             "text. Use this to get a second opinion from another AI model. "
-            "Tips: set fresh=true for a clean conversation; use model='3.6 Flash' for simple questions "
+            "Tips: each ask closes the site tab and opens a new chat. Pass fresh=false only to reuse the current tab. "
             "(10-20s) and model='延伸思考' for complex ones (1-4min)."
         ),
         "inputSchema": {
@@ -112,8 +112,8 @@ def call_tool(name: str, args: dict) -> dict:
     if name == "ask_ai":
         timeout = float(args.get("timeoutSec") or 600)
         body = {"site": site, "prompt": args.get("prompt", ""), "timeoutSec": timeout}
-        if args.get("fresh"):
-            body["fresh"] = True
+        if "fresh" in args:
+            body["fresh"] = bool(args["fresh"])
         if args.get("model"):
             body["model"] = args["model"]
         resp = http_post("/ask", body)

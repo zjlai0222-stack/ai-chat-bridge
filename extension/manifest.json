@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AI Chat Bridge",
-  "description": "Bridge to control ChatGPT / Gemini / Qwen tabs from a local WebSocket server (send prompts, read replies).",
+  "description": "Bridge to control ChatGPT / Gemini tabs from a local WebSocket server (send prompts, read replies).",
   "version": "1.0.0",
   "icons": {
     "16": "icon/16.png",

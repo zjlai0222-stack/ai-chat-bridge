@@ -110,7 +110,6 @@ def main():
     sites = [
         ("chatgpt", "ChatGPT"),
         ("gemini", "Gemini"),
-        ("qwen", "Qwen"),
     ]
 
     results = []

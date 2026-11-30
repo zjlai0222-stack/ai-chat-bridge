@@ -1,6 +1,6 @@
 # AI Chat Bridge
 
-用本機橋接器控制 **ChatGPT / Gemini / Qwen** 網頁版:送出 prompt、等待回答、取回文字。
+用本機橋接器控制 **ChatGPT / Gemini** 網頁版:送出 prompt、等待回答、取回文字。Qwen 和 Meta AI 不接。
 架構參考 Kimi WebBridge(Chrome Extension + chrome.debugger/CDP),但改為**免建置、純標準庫**,方便直接修改。
 
 ```
@@ -36,7 +36,7 @@ ai-chat-bridge/
    - 擴充套件會自動連上本機伺服器;點工具列圖示,popup 顯示「已連線」即成功
 
 3. **登入各 AI 網站**
-   - 在 popup 點 ChatGPT / Gemini / Qwen 按鈕開啟分頁,**手動登入一次**
+   - 在 popup 點 ChatGPT / Gemini / Qwen / Meta AI 按鈕開啟分頁,**手動登入一次**
    - Bridge 只操作你已登入的分頁,不經手帳密
 
 ## 使用方式
@@ -64,7 +64,7 @@ python bridge_cli.py restart gemini             # 關掉該站所有分頁,開�
 
 **回應時間實測參考:** Flash 約 10–20 秒;延伸思考通常 30–90 秒,偶爾 2–4 分鐘。
 
-目前 **Gemini 已完整驗證**;ChatGPT / Qwen 選擇器待校準(可用 `eval` 指令 + `--selectors` 覆寫除錯,不用改程式)。
+站名只有 `chatgpt` 和 `gemini`。Gemini 有完整驗證；ChatGPT 仍需在已登入分頁實測。
 
 ### HTTP API(任何語言都能接)
 
@@ -83,7 +83,7 @@ curl -X POST http://127.0.0.1:8788/ask \
 import json, urllib.request
 req = urllib.request.Request(
     "http://127.0.0.1:8788/ask",
-    data=json.dumps({"site": "qwen", "prompt": "..."}).encode(),
+    data=json.dumps({"site": "gemini", "prompt": "..."}).encode(),
     headers={"Content-Type": "application/json", "X-Bridge-Token": TOKEN},
 )
 resp = json.loads(urllib.request.urlopen(req, timeout=360).read())
@@ -118,9 +118,9 @@ print(resp["result"]["text"])
 在專案放 `.kilocode/rules/ai-bridge.md`(或 Kilo 全域 custom instructions)寫:
 
 ```
-當需要諮詢其他 AI(ChatGPT/Gemini/Qwen)時,用 terminal 執行:
+當需要諮詢其他 AI(ChatGPT/Gemini)時,用 terminal 執行:
 python C:\Users\laido\Documents\kimi\workspace\ai-chat-bridge\bridge_cli.py ask <site> "<prompt>"
-站名:chatgpt | gemini | qwen。若回報 server 未啟動,先執行 python bridge_server.py。
+站名:chatgpt | gemini。若回報 server 未啟動,先執行 python bridge_server.py。
 ```
 
 ## 常見問題
@@ -147,4 +147,4 @@ python C:\Users\laido\Documents\kimi\workspace\ai-chat-bridge\bridge_cli.py ask 
 
 - 僅綁定 `127.0.0.1`,不對外開放;HTTP API 需要 `bridge_token.txt` 的 token。
 - 透過操作你自己的瀏覽器分頁運作,使用時請遵守各服務的使用條款。
-- 三站 UI 改版頻繁,選擇器集中放在 `background.js` 的 `SITES`,方便維護。
+- 各站 UI 改版頻繁,選擇器集中放在 `background.js` 的 `SITES`,方便維護。

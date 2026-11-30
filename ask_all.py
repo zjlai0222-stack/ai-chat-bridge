@@ -94,7 +94,7 @@ def main():
         "--sites",
         type=str,
         default="",
-        help="要查詢的 AI 站台，逗號分隔 (預設: chatgpt,gemini,qwen)",
+        help="要查詢的 AI 站台，逗號分隔 (預設: chatgpt,gemini)",
     )
 
     args = parser.parse_args()
@@ -116,7 +116,6 @@ def main():
     all_sites = [
         ("chatgpt", "ChatGPT"),
         ("gemini", "Gemini"),
-        ("qwen", "Qwen"),
     ]
     if args.sites:
         site_ids = [s.strip().lower() for s in args.sites.split(",") if s.strip()]

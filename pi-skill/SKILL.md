@@ -1,12 +1,12 @@
 ---
 name: ai-chat-bridge
-description: Ask other AI chat websites (Gemini verified; ChatGPT/Qwen pending) from the user's logged-in browser via the local AI Chat Bridge. Use when the user wants a second opinion from another AI, cross-model verification, or says 問 Gemini / 問 ChatGPT / 問其他 AI.
+description: Ask Gemini, ChatGPT, Qwen, or Meta AI from the user's logged-in browser via the local AI Chat Bridge. Use when the user wants a second opinion from another AI, cross-model verification, or says 問 Gemini / 問 ChatGPT / 問 Qwen / 問 Meta AI / 問其他 AI.
 ---
 
 # AI Chat Bridge
 
 本機橋接器,透過使用者已登入的 Chrome 分頁操作 AI 聊天網站(送 prompt、等回答、取回文字)。
-**目前只有 Gemini 完整驗證可用;chatgpt / qwen 的站台選擇器尚未校準,預設只用 `gemini`。**
+站台只有 `chatgpt` 和 `gemini`。Qwen 和 Meta AI 不接。
 
 ## 前提(缺一不可)
 
