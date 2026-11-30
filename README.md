@@ -126,6 +126,19 @@ python C:\Users\laido\Documents\kimi\workspace\ai-chat-bridge\bridge_cli.py ask 
 站名:chatgpt | gemini。若回報 server 未啟動,先執行 python bridge_server.py。
 ```
 
+## 自動啟動 Chrome(Windows)
+
+橋接器收到 `/ask` 或 `/command` 時,如果擴充套件沒連上,會自己啟動 Chrome,最多等 30 秒讓擴充套件連上:
+
+- 只啟動 Chrome 程序,**不登入**、不碰密碼或 cookie。ChatGPT / Gemini 要登入的話,仍須你本人登一次,Chrome 之後會記住。
+- Chrome **已經在跑**但擴充套件沒連上時**不會**再開第二個(那表示擴充套件被停用或沒載入),直接回明確的錯誤。
+- 60 秒冷卻,不會連續狂開;開不起來、找不到 `chrome.exe`、等不到連線都會回具體原因。
+- 環境變數:`AICB_AUTO_LAUNCH_CHROME=0` 關閉;`AICB_CHROME_PATH` 指定 `chrome.exe`;
+  `AICB_CHROME_PROFILE` 指定設定檔資料夾名(例如 `Default`、`Profile 1`),不設就是 Chrome 自己選的最近使用設定檔。
+- 只支援 Windows。分頁本來就會自動開(對沒有分頁的網站下指令時會自己開),這裡補的是 Chrome 程序本身。
+
+目前只有假程序的單元測試(`tests/test_chrome_launcher.py`),**還沒有在真實 Windows 機器上驗證**。
+
 ## 常見問題
 
 - **「extension not connected」** → 確認 Chrome 有開、擴充套件已載入、popup 顯示已連線。
