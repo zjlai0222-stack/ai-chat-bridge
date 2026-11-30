@@ -17,19 +17,24 @@ Sites: chatgpt and gemini only.
 import base64
 import hashlib
 import json
+import os
 import chrome_launcher
 import neon_rotation
 import secrets
 import socket
 import struct
+import sys
 import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-WS_HOST, WS_PORT = "127.0.0.1", 8765
-HTTP_HOST, HTTP_PORT = "127.0.0.1", 8788
+# Ports are configurable because 782 already has a daemon on 8765 (daemon/mail_bridge)
+# and WinError 10013/10048 there used to kill the WebSocket thread silently: the HTTP
+# API stayed up and looked healthy while no extension could ever connect.
+WS_HOST, WS_PORT = "127.0.0.1", int(os.getenv("AICB_WS_PORT", "8765"))
+HTTP_HOST, HTTP_PORT = "127.0.0.1", int(os.getenv("AICB_HTTP_PORT", "8788"))
 WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 TOKEN_FILE = Path(__file__).with_name("bridge_token.txt")
 CMD_TIMEOUT_DEFAULT = 300  # seconds
@@ -235,11 +240,27 @@ def ws_client_loop(conn: socket.socket):
         print("[bridge] extension disconnected", flush=True)
 
 
-def websocket_server():
+def open_ws_listener() -> socket.socket:
+    """Bind the extension port up front, so a busy port is a loud startup failure.
+
+    Binding in the accept thread used to leave the HTTP API running and looking
+    healthy while no extension could ever connect (WinError 10013/10048).
+    """
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind((WS_HOST, WS_PORT))
+    try:
+        srv.bind((WS_HOST, WS_PORT))
+    except OSError as exc:
+        srv.close()
+        raise OSError(
+            f"cannot bind ws://{WS_HOST}:{WS_PORT}/ws ({exc}). Another program already owns that port "
+            f"(on 782 it is daemon/mail_bridge); set AICB_WS_PORT to a free port and point the "
+            f"extension at it (background.js DEFAULT_WS_URL / popup)") from exc
     srv.listen(5)
+    return srv
+
+
+def serve_ws_clients(srv: socket.socket) -> None:
     print(f"[bridge] WebSocket listening on ws://{WS_HOST}:{WS_PORT}/ws", flush=True)
     while True:
         conn, _addr = srv.accept()
@@ -255,6 +276,10 @@ def websocket_server():
                 conn.close()
             except OSError:
                 pass
+
+
+def websocket_server():
+    serve_ws_clients(open_ws_listener())
 
 
 def handle_ws_handshake(conn: socket.socket) -> bool:
@@ -394,6 +419,80 @@ def wait_composer(site: str, seconds: float = 20.0) -> None:
 NEON_ERR_EXHAUSTED = "gemini neon quota exhausted and no other authorized account"
 NEON_ERR_UNKNOWN_ACCOUNT = ("cannot identify the signed-in Gemini account (not logged in, page not ready, "
                             "or not one of the authorized Neon accounts)")
+# Pinned-account (numbered) errors.  A pinned caller never gets rotated to a
+# different account: it either gets the one it asked for or an explicit reason.
+NEON_ERR_NUMBER_EXHAUSTED = "gemini neon account {number} is marked quota-exhausted; pick another number or wait for the TTL"
+NEON_ERR_NUMBER_SIGNED_OUT = "gemini neon account {number} is not signed in on this Chrome profile (no page showed it)"
+NEON_ERR_NUMBER_ONLY_GEMINI = "account only applies to site gemini"
+
+
+def account_problem(site: str, account) -> str | None:
+    """Reject a bad pinned account number before anything touches the browser tab.
+
+    Returns the 400-worthy message, or None when the account is absent/valid.
+    """
+    if account in (None, ""):
+        return None
+    if site != "gemini":
+        return NEON_ERR_NUMBER_ONLY_GEMINI
+    try:
+        neon_rotation.prefix_for_number(account)
+    except (TypeError, ValueError) as exc:
+        return str(exc)
+    return None
+
+
+
+def switch_neon_to(number) -> tuple[str | None, str]:
+    """Move the Gemini tab to the account pinned by number (1..N).
+
+    Unlike switch_neon() this never rotates to a different account, because the
+    caller named the one it wants.  Returns (prefix, "ok") or (None, reason)
+    where reason is "exhausted" or "not_signed_in".
+    """
+    state = neon_rotation.load_state()
+    found = neon_rotation.cached_found(state)
+    chosen, why = neon_rotation.pick_number(state, found, number)
+    if chosen is None and why == "not_signed_in":
+        found = probe_neon_accounts()
+        neon_rotation.remember_found(state, found)
+        neon_rotation.save_state(state)
+        chosen, why = neon_rotation.pick_number(state, found, number)
+    if chosen is None:
+        return None, why
+    if goto_neon(chosen[0]) == chosen[1]:
+        return chosen[1], "ok"
+    # The index map moved (accounts signed in/out): re-probe once, then retry.
+    found = probe_neon_accounts()
+    neon_rotation.remember_found(state, found)
+    neon_rotation.save_state(state)
+    chosen, why = neon_rotation.pick_number(state, found, number)
+    if chosen is None:
+        return None, why
+    return (chosen[1], "ok") if goto_neon(chosen[0]) == chosen[1] else (None, "not_signed_in")
+
+
+def prepare_neon_number(number) -> tuple[str | None, dict | None]:
+    """prepare_neon for a pinned account: confirm the pinned one, never rotate."""
+    prefix = neon_rotation.prefix_for_number(number)  # ValueError -> caller turns it into a 4xx
+    label = int(number) if str(number).isdigit() else number
+    current = current_neon()
+    if not current:
+        return None, {"ok": False, "error": NEON_ERR_UNKNOWN_ACCOUNT, "account": prefix}
+    state = neon_rotation.load_state()
+    if neon_rotation.quota_hit(gemini_page_text()):
+        neon_rotation.mark_exhausted(state, current)
+        neon_rotation.save_state(state)
+    if current == prefix:
+        if prefix in neon_rotation.active_exhausted(state):
+            return None, {"ok": False, "error": NEON_ERR_NUMBER_EXHAUSTED.format(number=label), "account": prefix}
+        return current, None
+    shown, why = switch_neon_to(number)
+    if not shown:
+        template = NEON_ERR_NUMBER_EXHAUSTED if why == "exhausted" else NEON_ERR_NUMBER_SIGNED_OUT
+        return None, {"ok": False, "error": template.format(number=label), "account": prefix}
+    wait_composer("gemini")
+    return shown, None
 
 
 def prepare_neon(attempts: int) -> tuple[str | None, dict | None]:
@@ -439,14 +538,27 @@ def orchestrate_ask(body: dict) -> dict:
         fresh = True
 
     attempts = int(body.get("_neon_attempts") or 0)
+    pinned = body.get("account")
+    account_number = None
     account = None
+    if pinned not in (None, ""):
+        # A numbered account is a pin: gemini only, never rotated, validated up front.
+        problem = account_problem(site, pinned)
+        if problem:
+            return {"ok": False, "error": problem}
+        account_number = int(pinned)
     if fresh:
         HUB.send_command("restart", timeout=45, site=site)
         wait_composer(site, 20.0)
     if site == "gemini":
         # After the restart on purpose: a restart reopens the default account.
-        account, err = prepare_neon(attempts)
+        if account_number is None:
+            account, err = prepare_neon(attempts)
+        else:
+            account, err = prepare_neon_number(account_number)
         if err:
+            if account_number is not None:
+                err.setdefault("accountNumber", account_number)
             return err
     if model:
         mres = HUB.send_command("set_model", timeout=25, site=site, model=model, selectors=selectors)
@@ -477,6 +589,8 @@ def orchestrate_ask(body: dict) -> dict:
         }
         if account:
             p["account"] = account  # authorized prefix only, never the e-mail
+        if account_number is not None:
+            p["accountNumber"] = account_number
         if warning:
             p["warning"] = warning
         return p
@@ -513,6 +627,10 @@ def orchestrate_ask(body: dict) -> dict:
                     state = neon_rotation.load_state()
                     neon_rotation.mark_exhausted(state, account or current_neon())
                     neon_rotation.save_state(state)
+                    if account_number is not None:
+                        # Pinned account hit its wall: say so instead of rotating.
+                        return {"ok": False, "error": NEON_ERR_NUMBER_EXHAUSTED.format(number=account_number),
+                                "accountNumber": account_number, "result": result_payload(text, False, "quota")}
                     if attempts + 1 >= len(neon_rotation.PREFIXES) or not switch_neon():
                         return {"ok": False, "error": NEON_ERR_EXHAUSTED,
                                 "result": result_payload(text, False, "quota")}
@@ -586,6 +704,12 @@ class ApiHandler(BaseHTTPRequestHandler):
             if blocked:
                 self._json(400, {"ok": False, "error": blocked})
                 return
+            if body.get("account") not in (None, ""):
+                # Numbered (pinned) account: validate here so a client typo is a 400, not a tab switch.
+                problem = account_problem(site, body.get("account"))
+                if problem:
+                    self._json(400, {"ok": False, "error": problem})
+                    return
             body.pop("_neon_attempts", None)  # internal recursion counter, not a client field
             # One ask at a time: every ask drives the same shared browser tab, and an
             # account switch navigates it.  A second caller waits briefly, then gets 429.
@@ -615,10 +739,19 @@ class ApiHandler(BaseHTTPRequestHandler):
         self._json(404, {"ok": False, "error": "not found"})
 
 
-def main():
-    t = threading.Thread(target=websocket_server, daemon=True)
-    t.start()
-    httpd = ThreadingHTTPServer((HTTP_HOST, HTTP_PORT), ApiHandler)
+def main() -> int:
+    try:
+        ws_sock = open_ws_listener()
+    except OSError as exc:
+        print(f"[bridge] {exc}", flush=True)
+        return 2
+    threading.Thread(target=serve_ws_clients, args=(ws_sock,), daemon=True).start()
+    try:
+        httpd = ThreadingHTTPServer((HTTP_HOST, HTTP_PORT), ApiHandler)
+    except OSError as exc:
+        print(f"[bridge] cannot bind http://{HTTP_HOST}:{HTTP_PORT} ({exc}). Set AICB_HTTP_PORT.", flush=True)
+        ws_sock.close()
+        return 2
     print(f"[bridge] HTTP API listening on http://{HTTP_HOST}:{HTTP_PORT}", flush=True)
     print(f"[bridge] auth token (also in {TOKEN_FILE.name}): {TOKEN}", flush=True)
     print("[bridge] ready. Load the extension in Chrome, then use bridge_cli.py or curl.", flush=True)
@@ -626,7 +759,8 @@ def main():
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\n[bridge] bye", flush=True)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

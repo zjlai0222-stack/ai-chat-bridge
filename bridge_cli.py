@@ -13,12 +13,14 @@ Examples:
 """
 import argparse
 import json
+import os
 import sys
 import urllib.request
 import urllib.error
 from pathlib import Path
 
-BASE = "http://127.0.0.1:8788"
+# Follows AICB_HTTP_PORT so CLI and server agree when 8788 is taken locally.
+BASE = os.getenv("AICB_BASE_URL") or f"http://127.0.0.1:{os.getenv('AICB_HTTP_PORT', '8788')}"
 TOKEN_FILE = Path(__file__).with_name("bridge_token.txt")
 
 
@@ -105,6 +107,9 @@ def main():
     ap.add_argument("--fresh", action="store_true", help="kept for compatibility; ask already closes the tab and opens a new chat")
     ap.add_argument("--keep", action="store_true", help="reuse the open chat instead of closing it")
     ap.add_argument("--model", help="model label to select before asking, e.g. '延伸思考' or 'Pro' (Gemini)")
+    ap.add_argument("--account", type=int, choices=[1, 2, 3, 4, 5],
+                    help="pin one authorized Neon account by number 1..5 (gemini, ask only; "
+                         "without it the bridge rotates automatically)")
     ap.add_argument("--token", help="bridge token (default: bridge_token.txt)")
     ap.add_argument("--json", action="store_true", help="print full JSON response")
     args = ap.parse_args()
@@ -147,6 +152,11 @@ def main():
             print("[error] composer not found after widening Chrome", file=sys.stderr)
             sys.exit(1)
         body = {"site": args.site, "prompt": prompt, "timeoutSec": args.timeout, "fresh": not args.keep}
+        if args.account:
+            if args.site != "gemini":
+                print("[error] --account only applies to gemini", file=sys.stderr)
+                sys.exit(2)
+            body["account"] = args.account
         if selectors is not None:
             body["selectors"] = selectors
         if args.model:

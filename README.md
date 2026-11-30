@@ -161,6 +161,63 @@ python C:\Users\laido\Documents\kimi\workspace\ai-chat-bridge\bridge_cli.py ask 
 成功與否看 `ok`;`result.account`(Gemini)是回答的帳號;`result.completed` 為 false 不能當成功。
 Hermes 不需要自己切帳號。
 
+## 按編號指定帳號(1~5)
+
+自動輪值之外,呼叫端也可以**指定某個授權帳號**,用編號 1~5:
+
+| 編號 | 前綴 |
+|---|---|
+| 1 | `jimj` |
+| 2 | `baol` |
+| 3 | `roob` |
+| 4 | `zhij` |
+| 5 | `baoc` |
+
+```bash
+python bridge_cli.py ask gemini "幫我審這段程式" --account 3      # 固定用第 3 個帳號
+python bridge_cli.py ask gemini "同上，換一個帳號" --account 5
+```
+
+```bash
+curl -X POST http://127.0.0.1:8788/ask \
+  -H "Content-Type: application/json" -H "X-Bridge-Token: <token>" \
+  -d '{"site":"gemini","prompt":"你好","account":2}'
+```
+
+規則(和自動輪值不同,指定就是指定):
+
+- **不會換到別的帳號**。指定第 2 個,就只有第 2 個;撞額度牆就回錯誤,不會偷偷用第 3 個。
+- 該帳號沒在這個 Chrome 設定檔登入 → `gemini neon account 4 is not signed in on this Chrome profile (no page showed it)`。
+- 該帳號已被標記額度用盡 → `gemini neon account 2 is marked quota-exhausted; pick another number or wait for the TTL`。
+- 編號超出 1~5 → HTTP 400 `account 9 is not one of the 5 authorized accounts (use 1..5)`,而且**還沒動到任何分頁**。
+- `account` 只給 `site: "gemini"`;給 `chatgpt` 會回 400 `account only applies to site gemini`。
+- 回應會帶 `result.accountNumber`(你指定的編號)與 `result.account`(實際回答的前綴)。
+
+## 782(公司副工頭座)建置狀態
+
+782 沒有手動安裝 Chrome 擴充套件,所以這裡能驗到的上限是「伺服器與 CLI 正常、單元測試全綠」:
+
+- 已在 782 建置並可啟動:
+  ```bash
+  AICB_WS_PORT=8775 python bridge_server.py
+  ```
+  輸出(實測):`WebSocket listening on ws://127.0.0.1:8775/ws`、`HTTP API listening on http://127.0.0.1:8788`、`ready.`
+- **為什麼不是預設的 8765**:782 上 `C:\Users\martinlai\daemon\mail_bridge\mail_bridge.py`(PID 常駐)已經佔用 `127.0.0.1:8765`。預設值仍是 8765(和 charlie 一致),782 用環境變數 `AICB_WS_PORT=8775` 避開。
+- 埠被佔用時現在會在啟動就失敗並講清楚(以前是背景執行緒丟 Traceback、HTTP 卻照樣起來裝沒事):
+  ```
+  [bridge] cannot bind ws://127.0.0.1:8765/ws ([WinError 10048] ...). Another program already
+  owns that port (on 782 it is daemon/mail_bridge); set AICB_WS_PORT to a free port ...
+  ```
+  離開碼 2,HTTP 不會起。
+- 可設的環境變數:`AICB_WS_PORT`(預設 8765)、`AICB_HTTP_PORT`(預設 8788)、`AICB_BASE_URL` 或 `AICB_HTTP_PORT`(CLI 端)、`AICB_AUTO_LAUNCH_CHROME=0`(不自動開 Chrome)。
+- `python bridge_cli.py health` 在 782 回 `extension_connected: false`(沒有 Chrome 擴充套件),這是預期結果,不是故障。
+- **需要 charlie 的 Chrome 才能實測的步驟**:載入 `extension/`(若要連 782 的伺服器,`extension/background.js` 的 `DEFAULT_WS_URL` 要改成 `ws://127.0.0.1:8775/ws`)、登入 ChatGPT/Gemini、`ask` 送題與取回回答、五個 Neon 帳號的實際切換(編號 1~5 只是在本機用假瀏覽器驗證選號邏輯)。
+- 本機驗證指令:
+  ```bash
+  python -m pytest -q --basetemp=.pytest_tmp/run -p no:cacheprovider
+  ```
+  Windows 上若 `%TEMP%` 被別的帳號佔住,pytest 內建的 tmp 清理會 `PermissionError`,所以固定帶 `--basetemp`。
+
 ## 常見問題
 
 - **「extension not connected」** → 確認 Chrome 有開、擴充套件已載入、popup 顯示已連線。

@@ -44,6 +44,57 @@ def next_index(found: dict[int, str], exhausted: set[str]) -> int | None:
 
 
 # ---------------------------------------------------------------------------
+# Numbered accounts.  Callers pin an account by number 1..N instead of a
+# prefix, because the prefix is a piece of an e-mail address and should not
+# have to leave this module.  The numbering follows PREFIXES order and is part
+# of the public contract, so it must not be reordered.
+# ---------------------------------------------------------------------------
+ACCOUNT_NUMBERS: dict[int, str] = {number: prefix for number, prefix in enumerate(PREFIXES, start=1)}
+
+
+def prefix_for_number(number) -> str:
+    """1..N -> authorized prefix.  A bad number is a caller bug, never a retry case."""
+    if isinstance(number, bool) or number is None:
+        raise ValueError(f"account must be a number 1..{len(PREFIXES)}")
+    if isinstance(number, str):
+        text = number.strip()
+        if not text.isdigit():
+            raise ValueError(f"account must be a number 1..{len(PREFIXES)}")
+        wanted = int(text)
+    elif isinstance(number, int):
+        wanted = number
+    else:
+        raise ValueError(f"account must be a number 1..{len(PREFIXES)}")
+    if wanted not in ACCOUNT_NUMBERS:
+        raise ValueError(f"account {wanted} is not one of the {len(PREFIXES)} authorized accounts "
+                         f"(use 1..{len(PREFIXES)})")
+    return ACCOUNT_NUMBERS[wanted]
+
+
+def number_for_prefix(prefix: str | None) -> int | None:
+    for number, known in ACCOUNT_NUMBERS.items():
+        if known == prefix:
+            return number
+    return None
+
+
+def pick_number(state: dict, found: dict[int, str], number, now: float | None = None) -> tuple[tuple[int, str] | None, str]:
+    """Resolve a pinned account number against a probe map.
+
+    Returns ((index, prefix), "ok") or (None, reason) where reason is
+    "exhausted" (signed in but walled) or "not_signed_in" (no page showed it).
+    Never falls back to another account: the caller asked for this one.
+    """
+    prefix = prefix_for_number(number)
+    if prefix in active_exhausted(state, now):
+        return None, "exhausted"
+    for index, got in found.items():
+        if got == prefix:
+            return (index, prefix), "ok"
+    return None, "not_signed_in"
+
+
+# ---------------------------------------------------------------------------
 # Persistent rotation state.  Only account PREFIXES and indexes are stored,
 # never e-mail addresses, tokens or cookies.  The state lives next to the
 # server and is git-ignored.
