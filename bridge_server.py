@@ -144,8 +144,9 @@ class ExtensionHub:
 
     def clear_connection(self, conn):
         with self._lock:
-            if self._conn is conn:
-                self._conn = None
+            if self._conn is not conn:
+                return
+            self._conn = None
             for p in self._pending.values():
                 if p["response"] is None:
                     p["response"] = {"ok": False, "error": "extension disconnected"}
@@ -355,6 +356,16 @@ def rotate_neon(exhausted: set[str]) -> str | None:
 # whole ask — polling just resumes after the extension reconnects, and the AI
 # site keeps generating in the tab regardless.
 # --------------------------------------------------------------------------
+def incomplete_ask(payload: dict, warning: str) -> dict:
+    """A partial or unconfirmed reply is not success."""
+    return {
+        "ok": False,
+        "status": "PARTIAL" if payload.get("text") else "UNCONFIRMED",
+        "error": warning or "incomplete reply",
+        "result": payload,
+    }
+
+
 def orchestrate_ask(body: dict) -> dict:
     site = body.get("site", "")
     prompt = body.get("prompt", "")
@@ -433,9 +444,10 @@ def orchestrate_ask(body: dict) -> dict:
             saw_new = True
         # Fail fast only when nothing is generating at all.
         if not saw_new and not gen and time.time() - send_at > 20:
-            return {"ok": True, "result": result_payload(
+            return incomplete_ask(result_payload(
                 "", False,
-                f"no reply and no generating indicator within 20s (send via {via}) — prompt may not have been submitted")}
+                f"no reply and no generating indicator within 20s (send via {via}) — prompt may not have been submitted"),
+                f"no reply and no generating indicator within 20s (send via {via}) — prompt may not have been submitted")
         if saw_new and not gen and text and text == last_text:
             stable += 1
             need = 3 if time.time() - send_at <= 90 else 2  # ~3s vs ~10s of stable text
@@ -453,8 +465,9 @@ def orchestrate_ask(body: dict) -> dict:
             stable = 0
             last_text = text
 
-    return {"ok": True, "result": result_payload(
-        last_text, False, "timeout waiting for generation to finish; returning partial/last text")}
+    return incomplete_ask(result_payload(
+        last_text, False, "timeout waiting for generation to finish; returning partial/last text"),
+        "timeout waiting for generation to finish; returning partial/last text")
 
 
 # --------------------------------------------------------------------------

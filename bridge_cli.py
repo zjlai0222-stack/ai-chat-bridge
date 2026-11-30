@@ -154,6 +154,8 @@ def main():
         resp = http("POST", "/ask", body, token)
         if args.json:
             print(json.dumps(resp, ensure_ascii=False, indent=2))
+            if not resp.get("ok"):
+                sys.exit(1)
             return
         if resp.get("ok") and "result" in resp:
             r = resp["result"]
