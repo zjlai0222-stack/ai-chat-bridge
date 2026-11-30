@@ -17,6 +17,7 @@ Sites: chatgpt and gemini only.
 import base64
 import hashlib
 import json
+import chrome_launcher
 import neon_rotation
 import secrets
 import socket
@@ -567,6 +568,12 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._json(401, {"ok": False, "error": "missing/invalid X-Bridge-Token (see bridge_token.txt)"})
             return
         body = self._read_body()
+
+        if self.path in ("/ask", "/command"):
+            launched = chrome_launcher.ensure_chrome(HUB.is_connected)
+            if not launched["ok"]:
+                self._json(502, {"ok": False, "error": launched["error"], "launch": launched["action"]})
+                return
 
         if self.path == "/ask":
             site = body.get("site", "")
