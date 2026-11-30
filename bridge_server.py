@@ -321,31 +321,103 @@ def gemini_page_text() -> str:
     return str((res.get("result") or {}).get("value") or "")
 
 
+NEON_PAGE_WAIT_SEC = 8.0
+ASK_LOCK = threading.Lock()
+ASK_QUEUE_WAIT_SEC = 30.0
+
+
+def goto_neon(index: int) -> str | None:
+    """Open Gemini as Google account /u/<index> and return the authorized prefix
+    read from the loaded page, or None.  Waits for the label instead of a fixed
+    sleep, so a slow page is not mistaken for a missing account."""
+    HUB.send_command(
+        "eval", timeout=15, site="gemini",
+        expression=f"window.location.assign('https://gemini.google.com/u/{index}/app')",
+    )
+    deadline = time.time() + NEON_PAGE_WAIT_SEC
+    time.sleep(1.0)
+    while True:
+        prefix = neon_rotation.prefix_of(gemini_label())
+        if prefix or time.time() >= deadline:
+            return prefix
+        time.sleep(0.5)
+
+
 def probe_neon_accounts() -> dict[int, str]:
     found: dict[int, str] = {}
     for index in neon_rotation.PROBE_INDEXES:
-        HUB.send_command(
-            "eval", timeout=15, site="gemini",
-            expression=f"window.location.assign('https://gemini.google.com/u/{index}/app')",
-        )
-        time.sleep(2.5)
-        prefix = neon_rotation.prefix_of(gemini_label())
+        prefix = goto_neon(index)
         if prefix:
             found[index] = prefix
     return found
 
 
-def rotate_neon(exhausted: set[str]) -> str | None:
-    found = probe_neon_accounts()
-    index = neon_rotation.next_index(found, exhausted)
-    if index is None:
-        return None
-    HUB.send_command(
-        "eval", timeout=15, site="gemini",
-        expression=f"window.location.assign('https://gemini.google.com/u/{index}/app')",
-    )
-    time.sleep(2.5)
+def current_neon() -> str | None:
     return neon_rotation.prefix_of(gemini_label())
+
+
+def switch_neon() -> str | None:
+    """Move the Gemini tab to the first authorized account that is not exhausted.
+
+    Returns the prefix actually shown on the page afterwards, or None when no
+    authorized account is usable or the page cannot be confirmed.  The cached
+    index map is only a hint: it is verified against the page label, and a
+    mismatch (accounts signed in/out, indexes moved) forces one re-probe.
+    """
+    state = neon_rotation.load_state()
+    found = neon_rotation.cached_found(state)
+    chosen = neon_rotation.choose_index(state, found)
+    if chosen is not None:
+        if goto_neon(chosen[0]) == chosen[1]:
+            return chosen[1]
+    elif set(found.values()) >= set(neon_rotation.PREFIXES):
+        return None  # cache covers every authorized account and all are exhausted
+    found = probe_neon_accounts()
+    neon_rotation.remember_found(state, found)
+    neon_rotation.save_state(state)
+    chosen = neon_rotation.choose_index(state, found)
+    if chosen is None:
+        return None
+    return chosen[1] if goto_neon(chosen[0]) == chosen[1] else None
+
+
+def wait_composer(site: str, seconds: float = 20.0) -> None:
+    ready_at = time.time() + seconds
+    while time.time() < ready_at:
+        st = HUB.send_command("status", timeout=15, site=site)
+        if (st.get("result") or {}).get("composerFound"):
+            return
+        time.sleep(1)
+
+
+NEON_ERR_EXHAUSTED = "gemini neon quota exhausted and no other authorized account"
+NEON_ERR_UNKNOWN_ACCOUNT = ("cannot identify the signed-in Gemini account (not logged in, page not ready, "
+                            "or not one of the authorized Neon accounts)")
+
+
+def prepare_neon(attempts: int) -> tuple[str | None, dict | None]:
+    """Make sure the Gemini tab is on a usable authorized account BEFORE asking.
+
+    Returns (prefix, error_response).  Runs after any fresh restart, because a
+    restart always reopens the default account and would undo a switch made
+    earlier.
+    """
+    current = current_neon()
+    if not current:
+        return None, {"ok": False, "error": NEON_ERR_UNKNOWN_ACCOUNT}
+    state = neon_rotation.load_state()
+    if neon_rotation.quota_hit(gemini_page_text()):
+        neon_rotation.mark_exhausted(state, current)
+        neon_rotation.save_state(state)
+    if current in neon_rotation.active_exhausted(state):
+        if attempts >= len(neon_rotation.PREFIXES):
+            return None, {"ok": False, "error": NEON_ERR_EXHAUSTED}
+        switched = switch_neon()
+        if not switched:
+            return None, {"ok": False, "error": NEON_ERR_EXHAUSTED}
+        wait_composer("gemini")
+        return switched, None
+    return current, None
 
 
 # --------------------------------------------------------------------------
@@ -365,22 +437,16 @@ def orchestrate_ask(body: dict) -> dict:
     if fresh is None:
         fresh = True
 
-    exhausted = set(body.get("_neon_exhausted") or [])
-    if site == "gemini" and neon_rotation.quota_hit(gemini_page_text()):
-        current = neon_rotation.prefix_of(gemini_label())
-        if current:
-            exhausted.add(current)
-        switched = rotate_neon(exhausted)
-        if not switched or switched in exhausted:
-            return {"ok": False, "error": "gemini neon quota exhausted and no other authorized account"}
+    attempts = int(body.get("_neon_attempts") or 0)
+    account = None
     if fresh:
         HUB.send_command("restart", timeout=45, site=site)
-        ready_at = time.time() + 20
-        while time.time() < ready_at:
-            st = HUB.send_command("status", timeout=15, site=site)
-            if (st.get("result") or {}).get("composerFound"):
-                break
-            time.sleep(1)
+        wait_composer(site, 20.0)
+    if site == "gemini":
+        # After the restart on purpose: a restart reopens the default account.
+        account, err = prepare_neon(attempts)
+        if err:
+            return err
     if model:
         mres = HUB.send_command("set_model", timeout=25, site=site, model=model, selectors=selectors)
         model_info = mres.get("result") if mres.get("ok") else {"ok": False, "error": mres.get("error")}
@@ -408,6 +474,8 @@ def orchestrate_ask(body: dict) -> dict:
             "completed": completed,
             "model": model_info,
         }
+        if account:
+            p["account"] = account  # authorized prefix only, never the e-mail
         if warning:
             p["warning"] = warning
         return p
@@ -441,13 +509,14 @@ def orchestrate_ask(body: dict) -> dict:
             need = 3 if time.time() - send_at <= 90 else 2  # ~3s vs ~10s of stable text
             if stable >= need:
                 if site == "gemini" and neon_rotation.quota_hit(text):
-                    current = neon_rotation.prefix_of(gemini_label())
-                    if current:
-                        exhausted.add(current)
-                    switched = rotate_neon(exhausted)
-                    if not switched or switched in exhausted:
-                        return {"ok": False, "error": "gemini neon quota exhausted and no other authorized account", "result": result_payload(text, False, "quota")}
-                    return orchestrate_ask({**body, "fresh": False, "_neon_exhausted": sorted(exhausted)})
+                    state = neon_rotation.load_state()
+                    neon_rotation.mark_exhausted(state, account or current_neon())
+                    neon_rotation.save_state(state)
+                    if attempts + 1 >= len(neon_rotation.PREFIXES) or not switch_neon():
+                        return {"ok": False, "error": NEON_ERR_EXHAUSTED,
+                                "result": result_payload(text, False, "quota")}
+                    wait_composer(site, 20.0)
+                    return orchestrate_ask({**body, "fresh": False, "_neon_attempts": attempts + 1})
                 return {"ok": True, "result": result_payload(text, True)}
         else:
             stable = 0
@@ -510,8 +579,17 @@ class ApiHandler(BaseHTTPRequestHandler):
             if blocked:
                 self._json(400, {"ok": False, "error": blocked})
                 return
-            # Server-side orchestration: resumable across SW restarts.
-            resp = orchestrate_ask(body)
+            body.pop("_neon_attempts", None)  # internal recursion counter, not a client field
+            # One ask at a time: every ask drives the same shared browser tab, and an
+            # account switch navigates it.  A second caller waits briefly, then gets 429.
+            if not ASK_LOCK.acquire(timeout=ASK_QUEUE_WAIT_SEC):
+                self._json(429, {"ok": False, "error": "bridge busy: another ask is in progress, retry later"})
+                return
+            try:
+                # Server-side orchestration: resumable across SW restarts.
+                resp = orchestrate_ask(body)
+            finally:
+                ASK_LOCK.release()
             self._json(200 if resp.get("ok") else 502, resp)
             return
 
