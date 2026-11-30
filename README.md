@@ -138,6 +138,28 @@ python C:\Users\laido\Documents\kimi\workspace\ai-chat-bridge\bridge_cli.py ask 
 - 只支援 Windows。分頁本來就會自動開(對沒有分頁的網站下指令時會自己開),這裡補的是 Chrome 程序本身。
 
 目前只有假程序的單元測試(`tests/test_chrome_launcher.py`),**還沒有在真實 Windows 機器上驗證**。
+## Gemini Neon 五帳號輪值
+
+只在授權的五個帳號(前綴 `jimj`、`baol`、`roob`、`zhij`、`baoc`)之間切換,不碰其他帳號。
+
+- 每次 `ask gemini` 先重啟分頁,**再**讀頁面上的帳號前綴;讀不到就直接報錯,不猜。
+- 撞到額度牆(送題前或回覆本身是額度訊息)就把該帳號記為用盡,切到下一個授權帳號,
+  然後重送同一題。五個都用盡就回 `gemini neon quota exhausted and no other authorized account`,不無限重試。
+- 回應的 `result.account` 是實際回答的帳號前綴(不含 e-mail),審查紀錄要寫這個。
+- 狀態存在 `neon_state.json`(已 gitignore,只有前綴、`/u/N` 索引和到期時間)。
+  用盡標記預設 3600 秒後失效,可用環境變數 `NEON_EXHAUSTED_TTL_SEC` 調整。
+  **這個數字是假設,不是 Gemini 官方額度重置時間。** 過期後帳號會被再試一次,若又撞牆就重新標記。
+- `/u/N` 索引可能因帳號登入/登出而改變,所以快取只當提示:切過去後一定重新讀前綴確認,
+  對不上就重新探測一次。
+- 同一時間只處理一個 `ask`(共用同一個瀏覽器分頁)。第二個呼叫者最多等 30 秒,之後回 HTTP 429。
+
+這些只有假瀏覽器單元測試(`tests/test_neon_rotation.py`),**還沒有真實登入 Chrome 的端到端驗證**。
+
+### 給 Hermes / 其他程式
+
+用 `bridge_cli.py ask <chatgpt|gemini> "<prompt>" --json`,或直接 `POST /ask`。
+成功與否看 `ok`;`result.account`(Gemini)是回答的帳號;`result.completed` 為 false 不能當成功。
+Hermes 不需要自己切帳號。
 
 ## 常見問題
 

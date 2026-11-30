@@ -160,6 +160,8 @@ def main():
             print(r.get("text", ""))
             if r.get("warning"):
                 print(f"\n[warning] {r['warning']}", file=sys.stderr)
+            if r.get("account"):
+                print(f"[account] {r['account']}", file=sys.stderr)
         else:
             print(f"[error] {resp.get('error', resp)}", file=sys.stderr)
             sys.exit(1)

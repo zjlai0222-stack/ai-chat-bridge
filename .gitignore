@@ -17,3 +17,7 @@ Thumbs.db
 # 編輯器
 .kilocode/
 kilo.json
+
+# Neon 輪值狀態(只存帳號前綴與索引)
+neon_state.json
+neon_state.json.tmp

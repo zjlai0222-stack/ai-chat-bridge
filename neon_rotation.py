@@ -41,3 +41,78 @@ def next_index(found: dict[int, str], exhausted: set[str]) -> int | None:
             if got == prefix:
                 return index
     return None
+
+
+# ---------------------------------------------------------------------------
+# Persistent rotation state.  Only account PREFIXES and indexes are stored,
+# never e-mail addresses, tokens or cookies.  The state lives next to the
+# server and is git-ignored.
+# ---------------------------------------------------------------------------
+import json
+import os
+import time
+from pathlib import Path
+
+STATE_FILE = Path(__file__).with_name("neon_state.json")
+# Assumption, not a measured Gemini fact: how long an account is skipped after a
+# quota wall.  When it expires the account is simply tried again, and a new wall
+# re-marks it, so a wrong value costs one extra ask, not a wrong answer.
+EXHAUSTED_TTL_SEC = float(os.environ.get("NEON_EXHAUSTED_TTL_SEC", "3600"))
+# Google account indexes (/u/N) can move when accounts sign in or out, so the
+# cache is only a hint.  Every switch re-reads the page label to confirm it.
+INDEX_MAP_TTL_SEC = float(os.environ.get("NEON_INDEX_MAP_TTL_SEC", "86400"))
+
+
+def load_state(path: Path | None = None) -> dict:
+    path = path or STATE_FILE
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    exhausted = raw.get("exhausted")
+    index_map = raw.get("index_map")
+    return {
+        "exhausted": {k: float(v) for k, v in exhausted.items()
+                      if k in PREFIXES and isinstance(v, (int, float))} if isinstance(exhausted, dict) else {},
+        "index_map": {str(k): v for k, v in index_map.items() if v in PREFIXES}
+        if isinstance(index_map, dict) else {},
+        "probed_at": float(raw["probed_at"]) if isinstance(raw.get("probed_at"), (int, float)) else 0.0,
+    }
+
+
+def save_state(state: dict, path: Path | None = None) -> None:
+    path = path or STATE_FILE
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def active_exhausted(state: dict, now: float | None = None) -> set[str]:
+    now = time.time() if now is None else now
+    return {p for p, until in state["exhausted"].items() if until > now}
+
+
+def mark_exhausted(state: dict, prefix: str | None, now: float | None = None) -> None:
+    if prefix in PREFIXES:
+        now = time.time() if now is None else now
+        state["exhausted"][prefix] = now + EXHAUSTED_TTL_SEC
+
+
+def cached_found(state: dict, now: float | None = None) -> dict[int, str]:
+    now = time.time() if now is None else now
+    if not state["index_map"] or now - state["probed_at"] > INDEX_MAP_TTL_SEC:
+        return {}
+    return {int(k): v for k, v in state["index_map"].items()}
+
+
+def remember_found(state: dict, found: dict[int, str], now: float | None = None) -> None:
+    state["index_map"] = {str(k): v for k, v in found.items()}
+    state["probed_at"] = time.time() if now is None else now
+
+
+def choose_index(state: dict, found: dict[int, str], now: float | None = None) -> tuple[int, str] | None:
+    """First non-exhausted authorized account, in PREFIXES order."""
+    index = next_index(found, active_exhausted(state, now))
+    return None if index is None else (index, found[index])

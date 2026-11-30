@@ -27,7 +27,9 @@ const SITES = {
     sendBtn: "button[data-testid='send-button'], button[aria-label*='Send' i], button[aria-label*='傳送' i], button[aria-label*='发送' i]",
     stopBtn: "button[data-testid='stop-button'], button[aria-label*='Stop' i], button[aria-label*='停止' i]",
     newChat: "a[href='/'], button[aria-label*='New chat' i]",
-    messages: ["[data-message-author-role='assistant']", "article"],
+    // Newer ChatGPT builds dropped data-message-author-role; the assistant reply
+    // body is now a MarkdownRoot tagged data-markdown-text-style="assistant-message".
+    messages: ["[data-message-author-role='assistant']", "[data-markdown-text-style='assistant-message']", "article"],
     generatingHints: "button[data-testid='stop-button'], [data-testid='thinking-indicator'], .result-streaming",
   },
   gemini: {
