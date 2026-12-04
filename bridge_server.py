@@ -145,8 +145,9 @@ class ExtensionHub:
 
     def clear_connection(self, conn):
         with self._lock:
-            if self._conn is conn:
-                self._conn = None
+            if self._conn is not conn:
+                return
+            self._conn = None
             for p in self._pending.values():
                 if p["response"] is None:
                     p["response"] = {"ok": False, "error": "extension disconnected"}
