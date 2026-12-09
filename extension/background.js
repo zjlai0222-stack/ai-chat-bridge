@@ -342,6 +342,71 @@ function pageScript(cfgJson, argsJson) {
     return { text: lastText(), count: messageEls().length, generating: isGenerating() };
   }
 
+  if (args.action === 'read_full') {
+    const siteId = args.site || (cfg && cfg.label ? String(cfg.label).toLowerCase() : '');
+    if (siteId !== 'chatgpt') {
+      return { ok: false, error: 'not supported' };
+    }
+    if (location.hostname && location.hostname !== 'chatgpt.com' && location.hostname !== 'chat.openai.com') {
+      return { ok: false, error: 'not supported' };
+    }
+    const segs = String(location.pathname || '').split('/');
+    const cIdx = segs.indexOf('c');
+    const convId = (cIdx >= 0 && segs[cIdx + 1]) ? segs[cIdx + 1].split('?')[0].split('#')[0].trim() : '';
+    if (!convId) {
+      return { ok: false, error: 'conversation id (/c/<id>) not found in pathname: ' + String(location.pathname || '') };
+    }
+    let sessResp;
+    try {
+      sessResp = await fetch('/api/auth/session', {
+        method: 'GET',
+        credentials: 'include',
+      });
+    } catch (e) {
+      return { ok: false, error: 'session fetch failed: ' + String(e && e.message || e) };
+    }
+    if (!sessResp.ok) {
+      return { ok: false, error: 'session HTTP ' + sessResp.status };
+    }
+    let sessData;
+    try {
+      sessData = await sessResp.json();
+    } catch (e) {
+      return { ok: false, error: 'session invalid JSON (HTTP ' + sessResp.status + ')' };
+    }
+    const token = (sessData && typeof sessData.accessToken === 'string') ? sessData.accessToken.trim() : '';
+    sessData = null;
+    if (!token) {
+      return { ok: false, error: 'session missing token (HTTP ' + sessResp.status + ')' };
+    }
+    const scrub = (s) => String(s || '').split(token).join('[redacted]');
+    let convResp;
+    try {
+      convResp = await fetch('/backend-api/conversation/' + encodeURIComponent(convId), {
+        method: 'GET',
+        credentials: 'include',
+        headers: {
+          Authorization: 'Bearer ' + token,
+        },
+      });
+    } catch (e) {
+      return { ok: false, error: 'conversation fetch failed: ' + scrub(e && e.message || e) };
+    }
+    if (!convResp.ok) {
+      return { ok: false, error: 'conversation HTTP ' + convResp.status };
+    }
+    let convData;
+    try {
+      convData = await convResp.json();
+    } catch (e) {
+      return { ok: false, error: 'conversation invalid JSON (HTTP ' + convResp.status + ')' };
+    }
+    if (!convData || typeof convData !== 'object') {
+      return { ok: false, error: 'conversation empty JSON (HTTP ' + convResp.status + ')' };
+    }
+    return { ok: true, conversation: convData };
+  }
+
   if (args.action === 'send') {
     const el = composer();
     if (!el) return { sent: false, error: 'composer not found (not logged in? page not loaded?)' };
@@ -423,7 +488,7 @@ async function runPageAction(tabId, siteKey, action, extra = {}, overrides = nul
   const cfg = overrides && typeof overrides === "object"
     ? { ...SITES[siteKey], ...overrides }
     : SITES[siteKey];
-  const expr = pageScript(JSON.stringify(cfg), JSON.stringify({ action, ...extra }));
+  const expr = pageScript(JSON.stringify(cfg), JSON.stringify({ site: siteKey, action, ...extra }));
   return await evalInTab(tabId, expr, true);
 }
 
@@ -447,6 +512,18 @@ async function cmdRead(siteKey, overrides) {
   try {
     const page = await runPageAction(tab.id, siteKey, "read", {}, overrides);
     return { site: siteKey, tabId: tab.id, ...page };
+  } finally {
+    await detach(tab.id);
+  }
+}
+
+async function cmdReadFull(siteKey, overrides) {
+  if (siteKey !== "chatgpt") {
+    return { ok: false, error: "not supported" };
+  }
+  const tab = await ensureSiteTab(siteKey);
+  try {
+    return await runPageAction(tab.id, siteKey, "read_full", {}, overrides);
   } finally {
     await detach(tab.id);
   }
@@ -665,6 +742,8 @@ async function handleCommand(msg) {
         return reply(true, await cmdAsk(msg.site, msg.prompt, msg.timeoutSec, msg.selectors, msg.model));
       case "read":
         return reply(true, await cmdRead(msg.site, msg.selectors));
+      case "read_full":
+        return reply(true, await cmdReadFull(msg.site, msg.selectors));
       case "eval":
         return reply(true, await cmdEval(msg.site, msg.expression));
       case "new_chat":

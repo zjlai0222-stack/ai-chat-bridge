@@ -17,6 +17,7 @@ Sites: chatgpt and gemini only.
 import base64
 import hashlib
 import json
+import chatgpt_conversation
 import chrome_launcher
 import neon_rotation
 import secrets
@@ -422,6 +423,54 @@ def prepare_neon(attempts: int) -> tuple[str | None, dict | None]:
     return current, None
 
 
+READ_FULL_TIMEOUT_SEC = 20.0
+
+
+def resolve_chatgpt_reply(dom_text: str, timeout: float = READ_FULL_TIMEOUT_SEC, selectors=None) -> dict:
+    """Fetch full ChatGPT conversation via read_full and run choose_reply against dom_text."""
+    req_timeout = max(1.0, min(float(timeout or READ_FULL_TIMEOUT_SEC), READ_FULL_TIMEOUT_SEC))
+    cmd_kw = {"site": "chatgpt"}
+    if selectors is not None:
+        cmd_kw["selectors"] = selectors
+    try:
+        raw = HUB.send_command("read_full", timeout=req_timeout, **cmd_kw)
+    except Exception as e:
+        full = {"ok": False, "error": str(e)}
+    else:
+        if not isinstance(raw, dict):
+            full = None
+        elif raw.get("ok") is not True:
+            full = {"ok": False, "error": str(raw.get("error") or "read_full command failed")}
+        elif isinstance(raw.get("result"), dict):
+            full = raw["result"]
+        elif "conversation" in raw:
+            full = {"ok": True, "conversation": raw.get("conversation")}
+        else:
+            full = None
+    return chatgpt_conversation.choose_reply(dom_text, full)
+
+
+def dispatch_command(body: dict) -> dict:
+    action = body.get("action", "")
+    timeout = float(body.get("timeoutSec", 60))
+    fields = {k: v for k, v in body.items() if k not in ("action", "timeoutSec")}
+    resp = HUB.send_command(action, timeout=timeout, **fields)
+    if action == "read" and body.get("site") == "chatgpt":
+        if resp.get("ok") and isinstance(resp.get("result"), dict):
+            dom_res = dict(resp["result"])
+            chosen = resolve_chatgpt_reply(
+                dom_res.get("text") or "",
+                timeout=timeout,
+                selectors=body.get("selectors"),
+            )
+            dom_res["text"] = chosen["text"]
+            dom_res["source"] = chosen["source"]
+            dom_res["incomplete_risk"] = chosen["incomplete_risk"]
+            dom_res["note"] = chosen["note"]
+            resp = {**resp, "result": dom_res}
+    return resp
+
+
 # --------------------------------------------------------------------------
 # Server-side ask orchestration.
 # The ask loop lives HERE (not in the extension) as a sequence of short
@@ -519,6 +568,13 @@ def orchestrate_ask(body: dict) -> dict:
                                 "result": result_payload(text, False, "quota")}
                     wait_composer(site, 20.0)
                     return orchestrate_ask({**body, "fresh": False, "_neon_attempts": attempts + 1})
+                if site == "chatgpt":
+                    chosen = resolve_chatgpt_reply(text, selectors=selectors)
+                    res = result_payload(chosen["text"], True)
+                    res["source"] = chosen["source"]
+                    res["incomplete_risk"] = chosen["incomplete_risk"]
+                    res["note"] = chosen["note"]
+                    return {"ok": True, "result": res}
                 return {"ok": True, "result": result_payload(text, True)}
         else:
             stable = 0
@@ -606,10 +662,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             if blocked:
                 self._json(400, {"ok": False, "error": blocked})
                 return
-            action = body.get("action", "")
-            timeout = float(body.get("timeoutSec", 60))
-            fields = {k: v for k, v in body.items() if k not in ("action", "timeoutSec")}
-            resp = HUB.send_command(action, timeout=timeout, **fields)
+            resp = dispatch_command(body)
             self._json(200 if resp.get("ok") else 502, resp)
             return
 
