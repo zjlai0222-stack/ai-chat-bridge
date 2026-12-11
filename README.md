@@ -161,6 +161,14 @@ python C:\Users\laido\Documents\kimi\workspace\ai-chat-bridge\bridge_cli.py ask 
 成功與否看 `ok`;`result.account`(Gemini)是回答的帳號;`result.completed` 為 false 不能當成功。
 Hermes 不需要自己切帳號。
 
+## ChatGPT 完整回覆讀取(避免長程式碼區塊被 DOM 截斷)
+
+ChatGPT 的長程式碼區塊在畫面上可能未完整渲染到 DOM。當 `site="chatgpt"` 在 `/ask` 判定生成完成或呼叫 `/command` 的 `read` 時,橋接器會額外透過擴充套件執行 `read_full`:
+
+- 在同源頁面內由 `/api/auth/session` 取得憑證並讀取 `/backend-api/conversation/<id>` 對話樹 JSON(**token 僅用於同源請求,絕不回傳或寫入 log**)。
+- 由 `chatgpt_conversation.py` 從 `current_node` 沿 `parent` 往上擷取本輪最後一則公開 `assistant` 文字回覆。
+- 回傳的 `result` 會附上 `source`(`"api"` 或 `"dom"`)、`incomplete_risk`(`bool`)與 `note`(退回原因)。若 API 讀取失敗或逾時,不會中斷 `ask`/`read`,而是自動退回畫面 DOM 文字並標記 `incomplete_risk: true`。Gemini 路徑維持不變。
+
 ## 常見問題
 
 - **「extension not connected」** → 確認 Chrome 有開、擴充套件已載入、popup 顯示已連線。
